@@ -11,11 +11,29 @@ export interface SobraItem {
   destino: Destino;     // folhas e alfaces: xepa; o resto fica para a próxima feira
   anterior: number;     // o que ficou da última sobra conferida
   colhido: number;      // o que chegou nos quadros desta feira
+  /** Em colheita no campo, mas fora do quadro: aparece em "Outros produtos", com campos opcionais. */
+  extra?: boolean;
 }
 
+/**
+ * Resposta da loja para um item. Desde dez/2026 a sobra vem separada em
+ * xepa e próxima feira; "sobrou" = xepa + fica (as respostas antigas só têm
+ * sobrou, e o destino do item diz para onde foi).
+ */
 export interface SobraResposta {
   sobrou: number;
   perdeu: number;
+  xepa?: number;
+  fica?: number;
+}
+
+/** Xepa, próxima feira e perda de uma resposta (nova ou antiga). */
+export function partesResposta(it: Pick<SobraItem, "destino">, r?: Partial<SobraResposta> | null): { xepa: number; fica: number; perdeu: number } {
+  if (!r) return { xepa: 0, fica: 0, perdeu: 0 };
+  const perdeu = Number(r.perdeu) || 0;
+  if (r.xepa !== undefined || r.fica !== undefined) return { xepa: Number(r.xepa) || 0, fica: Number(r.fica) || 0, perdeu };
+  const sob = Number(r.sobrou) || 0;
+  return it.destino === "xepa" ? { xepa: sob, fica: 0, perdeu } : { xepa: 0, fica: sob, perdeu };
 }
 
 /** Dias de feira da Bioloja: terça, quarta, sexta e sábado (getDay). */
@@ -58,18 +76,20 @@ export function totalNaLoja(it: SobraItem): number {
   return Math.round(((it.anterior || 0) + (it.colhido || 0)) * 1000) / 1000;
 }
 
-/** Vendido = o que havia na loja − sobrou − perdeu. */
-export function vendido(it: SobraItem, r: SobraResposta): number {
-  return Math.round((totalNaLoja(it) - r.sobrou - r.perdeu) * 1000) / 1000;
+/** Vendido = o que havia na loja − xepa − próxima feira − perdeu. */
+export function vendido(it: SobraItem, r: Partial<SobraResposta>): number {
+  const p = partesResposta(it, r);
+  return Math.round((totalNaLoja(it) - p.xepa - p.fica - p.perdeu) * 1000) / 1000;
 }
 
-/** Grupos da tela, na ordem: o que vai para a xepa e o que fica. */
+/** Grupos da tela, na ordem: folhas, frutas/legumes e os outros produtos em colheita. */
 export function agruparItens(itens: SobraItem[]) {
-  const xepa: number[] = [], fica: number[] = [];
-  itens.forEach((it, i) => (it.destino === "xepa" ? xepa : fica).push(i));
+  const xepa: number[] = [], fica: number[] = [], extra: number[] = [];
+  itens.forEach((it, i) => (it.extra ? extra : it.destino === "xepa" ? xepa : fica).push(i));
   return [
-    { titulo: "Folhas, ervas, alfaces e brócolis", nota: "O que sobrar vai para a xepa.", indices: xepa },
-    { titulo: "Frutas, legumes e raízes", nota: "O que sobrar fica para a próxima feira.", indices: fica },
+    { titulo: "Folhas, ervas, alfaces e brócolis", nota: "Normalmente vão para a xepa. Se ainda estiverem bons, anote em Próxima feira.", indices: xepa, extra: false },
+    { titulo: "Frutas, legumes e raízes", nota: "Normalmente ficam para a próxima feira.", indices: fica, extra: false },
+    { titulo: "Outros produtos em colheita", nota: "Não estavam no quadro. Preencha só se chegou na loja e sobrou ou perdeu.", indices: extra, extra: true },
   ].filter(g => g.indices.length > 0);
 }
 
@@ -105,6 +125,7 @@ export interface LinhaResumo {
   vendido: number;
   fica: number;
   xepa: number;
+  extra?: boolean;
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -116,18 +137,21 @@ export function resumoSobra(s: Pick<Sobra, "itens" | "respostas">): { linhas: Li
   const f = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 3 });
   // Item que entrou depois de a loja responder (colhido fora do previsto) conta com sobra 0.
   s.itens.forEach((it, i) => {
-    const r = s.respostas?.[i] || { sobrou: 0, perdeu: 0 };
     if (!s.respostas) return;
+    const p = partesResposta(it, s.respostas[i]);
     const total = totalNaLoja(it);
-    const sob = r3(r.sobrou || 0), per = r3(r.perdeu || 0);
+    const xepa = r3(p.xepa), fica = r3(p.fica), per = r3(p.perdeu), sob = r3(xepa + fica);
+    // Produto em colheita fora do quadro que não chegou à loja: não entra no resumo.
+    if (it.extra && total === 0 && sob + per === 0) return;
     const vend = r3(total - sob - per);
     linhas.push({
       cultura: it.cultura, unidade: it.unidade, rotulo: it.rotulo, destino: it.destino,
       anterior: it.anterior || 0, colhido: it.colhido || 0, total,
-      sobrou: sob, perdeu: per, vendido: vend,
-      fica: it.destino === "fica" ? sob : 0, xepa: it.destino === "xepa" ? sob : 0,
+      sobrou: sob, perdeu: per, vendido: vend, fica, xepa,
+      ...(it.extra ? { extra: true } : {}),
     });
-    if (vend < 0) incoerencias.push(`${it.cultura}: sobrou + perdeu (${f(r3(sob + per))}) passa do total (${f(total)}).`);
+    if (total === 0 && sob + per > 0) incoerencias.push(`${it.cultura}: a loja anotou ${f(sob + per)} ${it.rotulo} de sobra/perda, mas não há colheita lançada para esta feira. Falta lançar a colheita?`);
+    else if (vend < 0) incoerencias.push(`${it.cultura}: sobra + perda (${f(r3(sob + per))}) passa do total (${f(total)}).`);
     else if (total > 0 && sob + per === 0 && !it.colhido) incoerencias.push(`${it.cultura}: tinha ${f(total)} da feira anterior e sobrou 0 — vendeu tudo?`);
   });
   return { linhas, incoerencias };
@@ -154,6 +178,9 @@ export interface DestinoLoja {
   /** Parte deste plantio na sobra e na perda da cultura naquela feira (null = loja ainda não contou). */
   sobrou: number | null;
   perdeu: number | null;
+  /** Divisão da sobra: xepa e próxima feira (null = loja ainda não contou). */
+  xepa: number | null;
+  fica: number | null;
 }
 
 const semAcento = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
@@ -182,10 +209,11 @@ export function destinoNaLoja(
     if (i < 0) continue;
     const it = s.itens[i];
     const doPlantio = r3(minhas.reduce((a, h) => a + (Number(h.qtd) || 0), 0));
-    let sob: number | null = null, per: number | null = null;
+    let xep: number | null = null, fic: number | null = null, per: number | null = null;
     const conferida = s.status === "conferida" ? s.resumo?.find(l => semAcento(l.cultura) === semAcento(cultura)) : undefined;
-    if (conferida) { sob = conferida.sobrou; per = conferida.perdeu; }
-    else if (s.status !== "aberta" && s.respostas?.[i]) { sob = s.respostas[i].sobrou || 0; per = s.respostas[i].perdeu || 0; }
+    if (conferida) { xep = conferida.xepa || 0; fic = conferida.fica || 0; per = conferida.perdeu; }
+    else if (s.status !== "aberta" && s.respostas?.[i]) { const p = partesResposta(it, s.respostas[i]); xep = p.xepa; fic = p.fica; per = p.perdeu; }
+    const sob = xep === null || fic === null ? null : r3(xep + fic);
     const total = totalNaLoja(it);
     const parte = total > 0 ? Math.min(1, doPlantio / total) : 0;
     out.push({
@@ -194,6 +222,8 @@ export function destinoNaLoja(
       rotulo: it.rotulo, destino: conferida?.destino || it.destino, doPlantio,
       sobrou: sob === null ? null : arredondaParte(sob * parte, it.unidade),
       perdeu: per === null ? null : arredondaParte(per * parte, it.unidade),
+      xepa: xep === null ? null : arredondaParte(xep * parte, it.unidade),
+      fica: fic === null ? null : arredondaParte(fic * parte, it.unidade),
     });
   }
   return out.sort((a, b) => a.feira.localeCompare(b.feira));

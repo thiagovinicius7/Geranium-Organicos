@@ -4,13 +4,20 @@ Sobra da Bioloja → Geranium Orgânicos (Firestore), pelo perfil Lançamentos.
 
 Cada quadro de colheita gera um formulário de sobra (coleção "sobras") com os
 itens daquele quadro mais o que ficou da última sobra conferida. A loja abre o
-link sem login, digita Sobrou e Perdeu e envia. Depois o Claude confere:
-    vendido = ficou da feira anterior + chegou − sobrou − perdeu
+link sem login, digita Xepa, Próxima feira e Perdeu e envia. Depois o Claude confere:
+    vendido = ficou da feira anterior + chegou − xepa − próxima feira − perdeu
+O que a loja põe em Próxima feira entra como "ficou" no formulário seguinte.
 
 A feira é a do dia do quadro, se for dia de feira (ter, qua, sex, sáb), senão a
 próxima. Um segundo quadro da mesma feira entra no mesmo formulário enquanto a
-loja não respondeu. Folhas, ervas, alfaces e brócolis vão para a xepa; o resto fica.
-Regras iguais a src/lib/sobra.ts.
+loja não respondeu. Folhas, ervas, alfaces e brócolis aparecem primeiro (normalmente
+vão para a xepa); o resto depois. Regras iguais a src/lib/sobra.ts.
+
+Outros produtos em colheita: as culturas com plantio Colhendo (ou No campo já
+na previsão) que não estão no quadro entram no fim, marcadas extra=true, com
+campos opcionais. Assim a loja anota a sobra de algo colhido fora do quadro
+(ex.: cebolinha pedida na hora). Se a loja anotar sobra num desses sem colheita
+lançada, a conferência avisa para lançar a colheita.
 
 Quadro só com o previsto (P), no dia da feira: "previsto" gera a sobra com o
 previsto como "chegou" (campo previsto=true), para a loja já contar. Quando o
@@ -30,7 +37,7 @@ Uso:
   python3 sobra.py link                              link fixo da Bioloja (cria se não existir)
   python3 sobra.py conferir <id>                     conta do vendido e incoerências
   python3 sobra.py conferir <id> --gravar [--xepa "Banana Prata"] [--fica "Couve"]
-        marca como conferida; --xepa/--fica trocam o destino da sobra de um item
+        marca como conferida; --xepa/--fica só valem para respostas antigas (sem as três colunas)
 
 Login: variáveis GERANIUM_EMAIL e GERANIUM_SENHA (nunca gravadas em arquivo).
 """
@@ -100,7 +107,47 @@ def fmt(x):
 
 
 def ordenar(itens):
-    return sorted(itens, key=lambda i: (i["destino"] != "xepa", norm(i["cultura"])))
+    return sorted(itens, key=lambda i: (bool(i.get("extra")), i["destino"] != "xepa", norm(i["cultura"])))
+
+
+MAX_ITENS = 80  # limite do firestore.rules (sobraItensOk)
+
+
+def com_extras(itens, crops, token, feira, avisos):
+    """Acrescenta (extra=true, campos opcionais) as culturas em colheita que não estão na lista."""
+    ja = {norm(k[0]) for k in itens}
+    candidatas = {}
+    for p in listar("plantings", token):
+        st = p.get("status")
+        pronto = st == "No campo" and (p.get("previsao") or "9999") <= feira
+        if st != "Colhendo" and not pronto:
+            continue
+        crop = crops.get(norm(p.get("cultura", "")))
+        if not crop or norm(crop["nome"]) in ja:
+            continue
+        u = unidade_app(crop.get("unidadeColheita") or "UN")
+        candidatas[(crop["nome"], u)] = True
+    vagas = MAX_ITENS - len(itens)
+    lista = sorted(candidatas, key=lambda k: norm(k[0]))
+    if len(lista) > vagas:
+        avisos.append(f"{len(lista) - vagas} produto(s) em colheita ficaram fora de 'Outros produtos' (limite de {MAX_ITENS} itens).")
+        lista = lista[:max(vagas, 0)]
+    for k in lista:
+        itens[k] = {"cultura": k[0], "unidade": k[1], "rotulo": rotulo(*k), "destino": destino(*k),
+                    "anterior": 0, "colhido": 0, "extra": True}
+    return itens
+
+
+def imprimir_lista(lista, titulo_chegou="chegou"):
+    print(f"\n{'Produto':26} {'unid.':8} {'ficou':>7} {titulo_chegou:>8} {'total':>7}")
+    for i in lista:
+        if i.get("extra"):
+            continue
+        print(f"{i['cultura']:26} {i['rotulo']:8} {fmt(i['anterior']):>7} {fmt(i['colhido']):>8} "
+              f"{fmt(r3(i['anterior'] + i['colhido'])):>7}")
+    extras = [i["cultura"] for i in lista if i.get("extra")]
+    if extras:
+        print(f"\nOutros produtos em colheita (opcionais na loja): {', '.join(extras)}")
 
 
 def ativas(sobras):
@@ -186,6 +233,7 @@ def cmd_gerar(sessoes, gravar, token, uid, email):
         for k, q in colhido.items():
             if k in itens:
                 itens[k]["colhido"] = r3(itens[k]["colhido"] + q)
+                itens[k].pop("extra", None)
             else:
                 itens[k] = {"cultura": k[0], "unidade": k[1], "rotulo": rotulo(*k), "destino": destino(*k),
                             "anterior": 0, "colhido": q}
@@ -202,6 +250,7 @@ def cmd_gerar(sessoes, gravar, token, uid, email):
                         itens[k] = {"cultura": k[0], "unidade": k[1], "rotulo": r.get("rotulo") or rotulo(*k),
                                     "destino": r.get("destino") or destino(*k), "anterior": 0, "colhido": 0}
                     itens[k]["anterior"] = r3(r["fica"])
+        com_extras(itens, crops, token, feira, avisos)
 
     lista = ordenar(itens.values())
 
@@ -209,10 +258,7 @@ def cmd_gerar(sessoes, gravar, token, uid, email):
     print(f"Quadros: {', '.join(sessoes)} ({', '.join(datas)})" + (f" — entra no formulário aberto {existente['_docId']}" if existente else ""))
     if base:
         print(f"Ficou de: sobra de {feira_extensa(base['feira'])} (conferida)")
-    print(f"\n{'Produto':26} {'unid.':8} {'ficou':>7} {'chegou':>7} {'total':>7}  destino")
-    for i in lista:
-        print(f"{i['cultura']:26} {i['rotulo']:8} {fmt(i['anterior']):>7} {fmt(i['colhido']):>7} "
-              f"{fmt(r3(i['anterior'] + i['colhido'])):>7}  {i['destino']}")
+    imprimir_lista(lista)
     for a in avisos:
         print("AVISO:", a)
     for p in pend:
@@ -287,14 +333,12 @@ def cmd_previsto(caminho, gravar, token, uid, email):
                     itens[k] = {"cultura": k[0], "unidade": k[1], "rotulo": r.get("rotulo") or rotulo(*k),
                                 "destino": r.get("destino") or destino(*k), "anterior": 0, "colhido": 0, "previsto": 0}
                 itens[k]["anterior"] = r3(r["fica"])
+    com_extras(itens, crops, token, feira, avisos)
     lista = ordenar(itens.values())
     print(f"\nSOBRA (PREVISTO) DA FEIRA DE {feira_extensa(feira).upper()} — quadro de {data}")
     if base:
         print(f"Ficou de: sobra de {feira_extensa(base['feira'])} (conferida)")
-    print(f"\n{'Produto':26} {'unid.':8} {'ficou':>7} {'previsto':>8} {'total':>7}  destino")
-    for i in lista:
-        print(f"{i['cultura']:26} {i['rotulo']:8} {fmt(i['anterior']):>7} {fmt(i['colhido']):>8} "
-              f"{fmt(r3(i['anterior'] + i['colhido'])):>7}  {i['destino']}")
+    imprimir_lista(lista, "previsto")
     for a in avisos:
         print("AVISO:", a)
     if not gravar:
@@ -329,9 +373,11 @@ def realizar(prev, sessoes, colhido, avisos, gravar, token):
             mudou.append(f"{it['cultura']}: previsto {fmt(it.get('colhido', 0))} → colhido {fmt(novo)} {it['rotulo']}")
         it.setdefault("previsto", it.get("colhido", 0))
         it["colhido"] = novo
+        if novo > 0:
+            it.pop("extra", None)
         r = resp[i] if i < len(resp) else None
         if novo == 0 and it.get("anterior", 0) == 0 and r and (r.get("sobrou") or r.get("perdeu")):
-            avisos.append(f"{it['cultura']}: não foi colhido, mas a loja anotou sobra/perda.")
+            avisos.append(f"{it['cultura']}: não foi colhido no quadro, mas a loja anotou sobra/perda. Falta lançar a colheita?")
         itens.append(it)
     novos = [v for k, v in por_cultura.items() if k not in usados]
     for cult, u, q in sorted(novos, key=lambda x: norm(x[0])):
@@ -360,24 +406,41 @@ def realizar(prev, sessoes, colhido, avisos, gravar, token):
 
 # ---------------------------------------------------------------- conferir
 
+def partes(it, r, xepa_cult, fica_cult):
+    """Xepa, próxima feira e perda. Resposta antiga (só "sobrou") usa o destino do item."""
+    if not r:
+        return 0, 0, 0
+    per = r.get("perdeu", 0) or 0
+    if "xepa" in r or "fica" in r:
+        return r.get("xepa", 0) or 0, r.get("fica", 0) or 0, per
+    dest = it["destino"]
+    if norm(it["cultura"]) in xepa_cult: dest = "xepa"
+    if norm(it["cultura"]) in fica_cult: dest = "fica"
+    sob = r.get("sobrou", 0) or 0
+    return (sob, 0, per) if dest == "xepa" else (0, sob, per)
+
+
 def resumo_de(s, xepa, fica):
     linhas, incoer = [], []
     resp = s.get("respostas", [])
     for i, it in enumerate(s["itens"]):
-        r = resp[i] if i < len(resp) and resp[i] else {"sobrou": 0, "perdeu": 0}
-        dest = it["destino"]
-        if norm(it["cultura"]) in xepa: dest = "xepa"
-        if norm(it["cultura"]) in fica: dest = "fica"
+        r = resp[i] if i < len(resp) and resp[i] else None
         total = r3(it.get("anterior", 0) + it.get("colhido", 0))
-        sob, per = r3(r.get("sobrou", 0)), r3(r.get("perdeu", 0))
+        xp, fc, per = (r3(x) for x in partes(it, r, xepa, fica))
+        sob = r3(xp + fc)
+        if it.get("extra") and total == 0 and sob + per == 0:
+            continue  # em colheita, mas não chegou à loja
         vend = r3(total - sob - per)
-        linha = {"cultura": it["cultura"], "unidade": it["unidade"], "rotulo": it["rotulo"], "destino": dest,
+        linha = {"cultura": it["cultura"], "unidade": it["unidade"], "rotulo": it["rotulo"], "destino": it["destino"],
                  "anterior": it.get("anterior", 0), "colhido": it.get("colhido", 0), "total": total,
-                 "sobrou": sob, "perdeu": per, "vendido": vend,
-                 "fica": sob if dest == "fica" else 0, "xepa": sob if dest == "xepa" else 0}
+                 "sobrou": sob, "perdeu": per, "vendido": vend, "fica": fc, "xepa": xp}
+        if it.get("extra"):
+            linha["extra"] = True
         linhas.append(linha)
-        if vend < 0:
-            incoer.append(f"{it['cultura']}: sobrou + perdeu ({fmt(r3(sob + per))}) passa do total ({fmt(total)}).")
+        if total == 0 and sob + per > 0:
+            incoer.append(f"{it['cultura']}: a loja anotou {fmt(r3(sob + per))} {it['rotulo']} de sobra/perda, mas não há colheita lançada para esta feira. Falta lançar a colheita?")
+        elif vend < 0:
+            incoer.append(f"{it['cultura']}: sobra + perda ({fmt(r3(sob + per))}) passa do total ({fmt(total)}).")
         elif total > 0 and sob + per == 0 and it.get("colhido", 0) == 0:
             incoer.append(f"{it['cultura']}: tinha {fmt(total)} da feira anterior e sobrou 0 — vendeu tudo?")
     return linhas, incoer
@@ -395,10 +458,11 @@ def cmd_conferir(did, gravar, xepa, fica, token, uid):
     print(f"\nSOBRA DA FEIRA DE {feira_extensa(s['feira']).upper()} — contou: {s.get('quemContou', '')}")
     if s.get("obs"):
         print(f"Observação da loja: {s['obs']}")
-    print(f"\n{'Produto':26} {'unid.':8} {'ficou':>6} {'chegou':>7} {'total':>6} {'sobrou':>7} {'perdeu':>7} {'VENDIDO':>8}  sobra vai para")
+    print(f"\n{'Produto':26} {'unid.':8} {'ficou':>6} {'chegou':>7} {'total':>6} {'xepa':>6} {'próx.':>6} {'perdeu':>7} {'VENDIDO':>8}")
     for l in linhas:
         print(f"{l['cultura']:26} {l['rotulo']:8} {fmt(l['anterior']):>6} {fmt(l['colhido']):>7} {fmt(l['total']):>6} "
-              f"{fmt(l['sobrou']):>7} {fmt(l['perdeu']):>7} {fmt(l['vendido']):>8}  {l['destino'] if l['sobrou'] else '—'}")
+              f"{fmt(l['xepa']):>6} {fmt(l['fica']):>6} {fmt(l['perdeu']):>7} {fmt(l['vendido']):>8}"
+              + ("  (fora do quadro)" if l.get("extra") else ""))
     for i in incoer:
         print("INCOERÊNCIA:", i)
     if not gravar:

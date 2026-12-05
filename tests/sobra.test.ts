@@ -1,7 +1,7 @@
 // Testes do formulário de sobra da Bioloja (src/lib/sobra.ts).
 // Para rodar: npx esbuild tests/sobra.test.ts --bundle --platform=node --format=cjs --outfile=/tmp/sobra.cjs && node /tmp/sobra.cjs
 
-import { proximaFeira, dataFeiraExtensa, lerNumero, totalNaLoja, vendido, agruparItens, SobraItem, resumoSobra, substitutaDe, destinoNaLoja, Sobra } from "../src/lib/sobra";
+import { partesResposta, proximaFeira, dataFeiraExtensa, lerNumero, totalNaLoja, vendido, agruparItens, SobraItem, resumoSobra, substitutaDe, destinoNaLoja, Sobra } from "../src/lib/sobra";
 let ok = 0, fail = 0;
 const eq = (n: string, a: any, b: any) => { const pass = JSON.stringify(a) === JSON.stringify(b); pass ? ok++ : fail++; console.log(pass ? "ok   " : "FALHOU", n, pass ? "" : `${JSON.stringify(a)} != ${JSON.stringify(b)}`); };
 
@@ -24,6 +24,24 @@ eq("decimais sem lixo", vendido({ ...banana, anterior: 0.1, colhido: 0.2 }, { so
 const couve: SobraItem = { cultura: "Couve", unidade: "MÇ", rotulo: "maço", destino: "xepa", anterior: 0, colhido: 12 };
 eq("xepa primeiro, depois o que fica", agruparItens([banana, couve]).map(g => g.indices), [[1], [0]]);
 eq("grupo vazio some", agruparItens([banana]).length, 1);
+const cebolinha: SobraItem = { cultura: "Cebolinha", unidade: "MÇ", rotulo: "maço", destino: "xepa", anterior: 0, colhido: 0, extra: true };
+eq("outros produtos em colheita vão por último", agruparItens([cebolinha, banana, couve]).map(g => g.indices), [[2], [1], [0]]);
+eq("grupo de outros é marcado", agruparItens([cebolinha]).map(g => g.extra), [true]);
+
+// Três colunas: xepa, próxima feira, perdeu.
+eq("resposta nova: partes", partesResposta(couve, { sobrou: 5, xepa: 3, fica: 2, perdeu: 1 }), { xepa: 3, fica: 2, perdeu: 1 });
+eq("resposta antiga de folha: sobra vai para a xepa", partesResposta(couve, { sobrou: 4, perdeu: 0 }), { xepa: 4, fica: 0, perdeu: 0 });
+eq("resposta antiga de fruta: sobra fica", partesResposta(banana, { sobrou: 4, perdeu: 0 }), { xepa: 0, fica: 4, perdeu: 0 });
+eq("vendido desconta xepa, próxima feira e perda", vendido(couve, { sobrou: 5, xepa: 3, fica: 2, perdeu: 1 }), 6);
+const r3c = resumoSobra({ itens: [couve, banana], respostas: [{ sobrou: 5, xepa: 3, fica: 2, perdeu: 0 }, { sobrou: 1, xepa: 1, fica: 0, perdeu: 0 }] });
+eq("resumo: folha boa fica para a próxima feira", [r3c.linhas[0].xepa, r3c.linhas[0].fica, r3c.linhas[0].sobrou], [3, 2, 5]);
+eq("resumo: fruta pode ir para a xepa", [r3c.linhas[1].xepa, r3c.linhas[1].fica], [1, 0]);
+const vaz = { sobrou: 0, xepa: 0, fica: 0, perdeu: 0 };
+eq("resumo: outro produto sem nada não entra", resumoSobra({ itens: [couve, cebolinha], respostas: [vaz, vaz] }).linhas.length, 1);
+const rCeb = resumoSobra({ itens: [cebolinha], respostas: [{ sobrou: 2, xepa: 0, fica: 2, perdeu: 0 }] });
+eq("resumo: outro produto com sobra entra", [rCeb.linhas.length, rCeb.linhas[0].extra, rCeb.linhas[0].fica], [1, true, 2]);
+eq("resumo: sobra sem colheita lançada vira aviso", rCeb.incoerencias.length === 1 && rCeb.incoerencias[0].includes("Falta lançar a colheita"), true);
+eq("resumo: outro produto colhido no realizado conta normal", resumoSobra({ itens: [{ ...cebolinha, colhido: 6 }], respostas: [{ sobrou: 2, xepa: 0, fica: 2, perdeu: 0 }] }).linhas[0].vendido, 4);
 
 // Aba Sobras: mesma conta do script.
 const r = resumoSobra({ itens: [banana, couve], respostas: [{ sobrou: 2, perdeu: 1 }, { sobrou: 3, perdeu: 0 }] });
@@ -46,6 +64,8 @@ const dl = destinoNaLoja(minhas, [f17, f18]);
 eq("rastreio: só a sobra ativa", dl.map(d => d.feira), ["2026-11-18"]);
 eq("rastreio: sessões da feira", dl[0].sessoes, ["S17", "S18"]);
 eq("rastreio: plantio único fica com a sobra toda", [dl[0].sobrou, dl[0].perdeu], [3, 1]);
+eq("rastreio: resposta antiga de alface = xepa", [dl[0].xepa, dl[0].fica], [3, 0]);
+eq("rastreio: divisão xepa/próxima feira", (() => { const d = destinoNaLoja(minhas, [{ ...f18, respostas: [{ sobrou: 3, xepa: 1, fica: 2, perdeu: 0 }] }])[0]; return [d.sobrou, d.xepa, d.fica]; })(), [3, 1, 2]);
 eq("rastreio: dois plantios dividem na proporção", destinoNaLoja([{ idSessao: "S18", cultura: "Alface Americana", qtd: 10 }], [f18])[0].sobrou, 1);
 eq("rastreio: aberta sem números", destinoNaLoja(minhas, [{ ...f18, status: "aberta", respostas: undefined }])[0].sobrou, null);
 eq("rastreio: plantio fora da feira", destinoNaLoja([{ idSessao: "X", cultura: "Alface Americana", qtd: 1 }], [f18]).length, 0);

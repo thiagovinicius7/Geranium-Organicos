@@ -133,7 +133,10 @@ export default function Traceability({ onNotify }: TraceabilityProps) {
     return { d, span };
   };
   const textoSobra = (d: DestinoLoja | null, unidade: string) =>
-    !d ? "—" : d.sobrou === null ? "aguardando a loja" : `${fmtN(d.sobrou)} ${unidade}${d.sobrou ? (d.destino === "xepa" ? " (xepa)" : " (ficou)") : ""}`;
+    !d ? "—" : d.sobrou === null ? "aguardando a loja"
+      : !d.sobrou ? `0 ${unidade}`
+      : [d.xepa ? `${fmtN(d.xepa)} ${unidade} (xepa)` : "", d.fica ? `${fmtN(d.fica)} ${unidade} (próxima feira)` : ""].filter(Boolean).join(" · ")
+        || `${fmtN(d.sobrou)} ${unidade}`;
   const perdasLoja = selectedDestinos.reduce((a, d) => a + (d.perdeu || 0), 0);
   const textoPerdas = (p: Planting) => {
     const campo = p.perdas || 0;

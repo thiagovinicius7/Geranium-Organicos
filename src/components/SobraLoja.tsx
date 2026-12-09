@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import {
-  SobraItem, SobraResposta, dataFeiraExtensa, lerNumero, totalNaLoja, agruparItens,
+  SobraItem, SobraResposta, dataFeiraExtensa, lerNumero, totalNaLoja, agruparItens, partesResposta,
 } from "../lib/sobra";
 
 // Formulário de sobra da Bioloja. Abre pelo link do WhatsApp, sem login:
@@ -10,7 +10,11 @@ import {
 
 type Estado = "carregando" | "naoEncontrado" | "erro" | "aberto" | "enviado" | "conferido";
 
-interface Linha { sobrou: string; perdeu: string }
+interface Linha { xepa: string; fica: string; perdeu: string }
+
+const vazio: Linha = { xepa: "", fica: "", perdeu: "" };
+const num = (t: string) => (t.trim() === "" ? 0 : lerNumero(t));
+const txt = (n: number) => String(n).replace(".", ",");
 
 const chaveRascunho = (id: string) => `sobra-rascunho-${id}`;
 
@@ -58,11 +62,13 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
       setPrevisto(!!d.previsto);
       const respostas: SobraResposta[] = d.respostas || [];
       const rascunho = lerRascunho(id);
-      const base: Linha[] = lista.map((_, i) => ({
-        sobrou: respostas[i] ? String(respostas[i].sobrou).replace(".", ",") : "",
-        perdeu: respostas[i] ? String(respostas[i].perdeu).replace(".", ",") : "",
-      }));
-      const usarRascunho = rascunho?.linhas && rascunho.linhas.length === lista.length && d.status === "aberta";
+      const base: Linha[] = lista.map((it, i) => {
+        if (!respostas[i]) return { ...vazio };
+        const p = partesResposta(it, respostas[i]);
+        return { xepa: txt(p.xepa), fica: txt(p.fica), perdeu: txt(p.perdeu) };
+      });
+      const usarRascunho = rascunho?.linhas && rascunho.linhas.length === lista.length
+        && rascunho.linhas.every(l => l && "xepa" in l) && d.status === "aberta";
       setLinhas(usarRascunho ? rascunho!.linhas! : base);
       setQuem((usarRascunho ? rascunho?.quem : null) ?? d.quemContou ?? "");
       setObs((usarRascunho ? rascunho?.obs : null) ?? d.obs ?? "");
@@ -81,25 +87,29 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
 
   const grupos = useMemo(() => agruparItens(itens), [itens]);
 
+  // Itens do quadro: pelo menos um campo preenchido (0 se não sobrou nada).
+  // Outros produtos em colheita: tudo opcional.
   const problemas = useMemo(() => itens.map((it, i) => {
     const l = linhas[i];
     if (!l) return "";
-    const s = lerNumero(l.sobrou);
-    const p = l.perdeu.trim() === "" ? 0 : lerNumero(l.perdeu);
-    if (l.sobrou.trim() === "") return "Escreva quanto sobrou (0 se não sobrou nada).";
-    if (s === null || s < 0) return "Número inválido em Sobrou.";
-    if (p === null || p < 0) return "Número inválido em Perdeu.";
+    if (num(l.xepa) === null) return "Número inválido em Xepa.";
+    if (num(l.fica) === null) return "Número inválido em Próxima feira.";
+    if (num(l.perdeu) === null) return "Número inválido em Perdeu.";
+    if (!it.extra && !l.xepa.trim() && !l.fica.trim() && !l.perdeu.trim()) return "Preencha pelo menos um campo (0 se não sobrou nada).";
     return "";
   }), [itens, linhas]);
 
   const avisos = useMemo(() => itens.map((it, i) => {
     const l = linhas[i];
-    if (!l) return "";
-    const s = lerNumero(l.sobrou) ?? 0;
-    const p = l.perdeu.trim() === "" ? 0 : (lerNumero(l.perdeu) ?? 0);
+    if (!l || it.extra) return "";
+    const soma = (num(l.xepa) ?? 0) + (num(l.fica) ?? 0) + (num(l.perdeu) ?? 0);
     const total = totalNaLoja(it);
-    return s + p > total ? `Sobrou + perdeu (${fmt(s + p)}) passa do total na loja (${fmt(total)}). Confira.` : "";
+    return soma > total ? `Xepa + próxima feira + perdeu (${fmt(soma)}) passa do total na loja (${fmt(total)}). Confira.` : "";
   }), [itens, linhas]);
+
+  // "Outros produtos" começa fechado, a não ser que já tenha algo digitado.
+  const [verOutros, setVerOutros] = useState(false);
+  const outrosPreenchidos = itens.some((it, i) => it.extra && linhas[i] && (linhas[i].xepa.trim() || linhas[i].fica.trim() || linhas[i].perdeu.trim()));
 
   const faltando = problemas.filter(Boolean).length + (quem.trim() ? 0 : 1);
 
@@ -122,10 +132,10 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
           return;
         }
       }
-      const respostas: SobraResposta[] = linhas.map(l => ({
-        sobrou: lerNumero(l.sobrou) ?? 0,
-        perdeu: l.perdeu.trim() === "" ? 0 : (lerNumero(l.perdeu) ?? 0),
-      }));
+      const respostas: SobraResposta[] = linhas.map(l => {
+        const xepa = num(l.xepa) ?? 0, fica = num(l.fica) ?? 0;
+        return { xepa, fica, sobrou: Math.round((xepa + fica) * 1000) / 1000, perdeu: num(l.perdeu) ?? 0 };
+      });
       await updateDoc(doc(db, "sobras", id), {
         respostas,
         quemContou: quem.trim().slice(0, 60),
@@ -204,7 +214,8 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
       {cabecalho}
       <div className="px-4 py-4 space-y-2 text-base text-slate-700 bg-emerald-50 border-b border-emerald-100">
         <p>No fim da feira, conte o que sobrou de cada produto.</p>
-        <p><b>Sobrou</b> = está bom. <b>Perdeu</b> = foi para o lixo. Se não sobrou nada, escreva <b>0</b>.</p>
+        <p><b>Xepa</b> = sobrou e foi para a xepa. <b>Próxima feira</b> = sobrou e fica para vender de novo. <b>Perdeu</b> = foi para o lixo.</p>
+        <p>Se não sobrou nada, escreva <b>0</b>.</p>
       </div>
       {previsto && (
         <div className="mx-3 mt-3 rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-base text-orange-900">
@@ -213,45 +224,50 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
       )}
 
       <main className="px-3 py-4 space-y-6">
-        {grupos.map(g => (
+        {grupos.map(g => {
+          const fechado = g.extra && !verOutros && !outrosPreenchidos && !(tentouEnviar && g.indices.some(i => problemas[i]));
+          return (
           <section key={g.titulo}>
             <h2 className="px-1 text-sm font-bold uppercase tracking-wide text-emerald-800">{g.titulo}</h2>
             <p className="px-1 text-sm text-slate-500 mb-2">{g.nota}</p>
+            {fechado ? (
+              <button onClick={() => setVerOutros(true)} className="w-full rounded-2xl border-2 border-dashed border-emerald-300 bg-white text-emerald-800 text-base font-bold py-4">
+                Mostrar outros produtos ({g.indices.length})
+              </button>
+            ) : (
             <div className="space-y-3">
               {g.indices.map(i => {
                 const it = itens[i];
-                const l = linhas[i] || { sobrou: "", perdeu: "" };
+                const l = linhas[i] || vazio;
                 const erro = tentouEnviar ? problemas[i] : "";
+                const campo = (k: keyof Linha, nome: string, cor: string) => (
+                  <label className="block">
+                    <span className={`block text-sm font-semibold mb-1 leading-tight ${cor}`}>{nome}</span>
+                    <input
+                      inputMode="decimal" autoComplete="off" value={l[k]} placeholder={it.extra || k === "perdeu" ? "0" : ""}
+                      onChange={e => mudar(i, k, e.target.value)}
+                      aria-label={`${it.cultura}: ${nome}, em ${it.rotulo}`}
+                      className="w-full rounded-xl border-2 border-slate-300 px-2 py-3 text-xl font-bold text-center focus:border-emerald-600 outline-none placeholder:text-slate-300"
+                    />
+                  </label>
+                );
                 return (
                   <div key={i} className={`rounded-2xl bg-white border p-4 shadow-sm ${erro ? "border-red-500" : "border-slate-200"}`}>
                     <div className="flex items-baseline justify-between gap-3">
                       <p className="text-lg font-bold text-slate-900 leading-tight">{it.cultura}</p>
                       <p className="text-sm font-semibold text-slate-500 shrink-0">{it.rotulo}</p>
                     </div>
-                    <p className="text-sm text-slate-600 mt-1">
-                      {it.anterior > 0 && <>Ficou da feira anterior: <b>{fmt(it.anterior)}</b> · </>}
-                      {previsto ? "Previsto" : "Chegou"}: <b>{it.colhido > 0 ? fmt(it.colhido) : "—"}</b>
-                      {it.anterior > 0 && <> · Total: <b>{fmt(totalNaLoja(it))}</b></>}
-                    </p>
-                    <div className="grid grid-cols-2 gap-3 mt-3">
-                      <label className="block">
-                        <span className="block text-sm font-semibold text-slate-700 mb-1">Sobrou</span>
-                        <input
-                          inputMode="decimal" autoComplete="off" value={l.sobrou}
-                          onChange={e => mudar(i, "sobrou", e.target.value)}
-                          aria-label={`${it.cultura}: quanto sobrou, em ${it.rotulo}`}
-                          className="w-full rounded-xl border-2 border-slate-300 px-3 py-3 text-2xl font-bold text-center focus:border-emerald-600 outline-none"
-                        />
-                      </label>
-                      <label className="block">
-                        <span className="block text-sm font-semibold text-slate-700 mb-1">Perdeu</span>
-                        <input
-                          inputMode="decimal" autoComplete="off" value={l.perdeu} placeholder="0"
-                          onChange={e => mudar(i, "perdeu", e.target.value)}
-                          aria-label={`${it.cultura}: quanto perdeu, em ${it.rotulo}`}
-                          className="w-full rounded-xl border-2 border-slate-300 px-3 py-3 text-2xl font-bold text-center focus:border-emerald-600 outline-none placeholder:text-slate-300"
-                        />
-                      </label>
+                    {!it.extra && (
+                      <p className="text-sm text-slate-600 mt-1">
+                        {it.anterior > 0 && <>Ficou da feira anterior: <b>{fmt(it.anterior)}</b> · </>}
+                        {previsto ? "Previsto" : "Chegou"}: <b>{it.colhido > 0 ? fmt(it.colhido) : "—"}</b>
+                        {it.anterior > 0 && <> · Total: <b>{fmt(totalNaLoja(it))}</b></>}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-3 gap-2 mt-3 items-end">
+                      {campo("xepa", "Xepa", "text-amber-800")}
+                      {campo("fica", "Próxima feira", "text-emerald-800")}
+                      {campo("perdeu", "Perdeu", "text-red-800")}
                     </div>
                     {erro && <p className="text-sm font-semibold text-red-700 mt-2">{erro}</p>}
                     {!erro && avisos[i] && <p className="text-sm font-semibold text-amber-800 mt-2">{avisos[i]}</p>}
@@ -259,8 +275,10 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
                 );
               })}
             </div>
+            )}
           </section>
-        ))}
+          );
+        })}
 
         <section className="rounded-2xl bg-white border border-slate-200 p-4 space-y-4">
           <label className="block">
@@ -275,7 +293,7 @@ export default function SobraLoja({ id, fixo }: { id: string; fixo?: string }) {
             <span className="block text-base font-bold text-slate-800 mb-1">Observação (opcional)</span>
             <textarea
               value={obs} onChange={e => setObs(e.target.value)} maxLength={500} rows={3}
-              placeholder="Ex.: a banana que sobrou foi para a xepa"
+              placeholder="Ex.: a cebolinha veio de um pedido de última hora"
               className="w-full rounded-xl border-2 border-slate-300 px-3 py-3 text-base outline-none focus:border-emerald-600"
             />
           </label>

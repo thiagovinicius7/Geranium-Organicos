@@ -156,6 +156,21 @@ service cloud.firestore {
         && request.resource.data.dataFim.size() == 10;
     }
 
+    // Perda no campo (granizo, chuva, praga): registra a quantidade perdida
+    // do plantio, na unidade do plantio, com o motivo na observação. Vale
+    // também para plantio já encerrado (a perda costuma vir junto do fim).
+    // Não passa do que foi plantado, quando a quantidade plantada é conhecida.
+    function launcherRecordsLoss() {
+      return isLauncher()
+        && changed().hasOnly(['perdas', 'obs'])
+        && changed().hasAll(['perdas'])
+        && request.resource.data.perdas is number
+        && request.resource.data.perdas >= 0
+        && (!(resource.data.get('quantidade', 0) is number)
+            || resource.data.get('quantidade', 0) <= 0
+            || request.resource.data.perdas <= resource.data.quantidade);
+    }
+
     // Cultura nova, com nome e assinatura de quem cadastrou.
     function launcherCreatesCrop() {
       return isLauncher() && stampedNow()
@@ -296,7 +311,7 @@ service cloud.firestore {
     match /plantings/{id} {
       allow read: if isMember();
       allow create: if canEdit() || launcherCreatesPlanting();
-      allow update: if canEdit() || launcherUpdatesPlanting() || launcherClosesPlanting();
+      allow update: if canEdit() || launcherUpdatesPlanting() || launcherClosesPlanting() || launcherRecordsLoss();
       allow delete: if canEdit();
     }
 

@@ -25,6 +25,7 @@ await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(db, "plantings", "p1"), { status: "No campo", totalColhido: 0, cultura: "Alface" });
   await setDoc(doc(db, "plantings", "p2"), { status: "No campo", totalColhido: 0, cultura: "Alface" });
   await setDoc(doc(db, "plantings", "pfim"), { status: "Finalizado", totalColhido: 5 });
+  await setDoc(doc(db, "plantings", "pperda"), { status: "Finalizado", totalColhido: 0, quantidade: 400, perdas: 0, obs: "" });
   await setDoc(doc(db, "purchases", "k1"), { status: "Ativo", saldo: 10, quantidade: 10 });
   await setDoc(doc(db, "harvests", "hmine"), { qtd: 3, criadoPor: "lanc", criadoEm: hoursAgo(1) });
   await setDoc(doc(db, "harvests", "hold"), { qtd: 3, criadoPor: "lanc", criadoEm: hoursAgo(13) });
@@ -83,6 +84,12 @@ await t("lanc atualiza total colhido", true, () => updateDoc(doc(L, "plantings",
 await t("lanc NÃO finaliza plantio sem data de fim", false, () => updateDoc(doc(L, "plantings", "p1"), { status: "Finalizado" }));
 await t("lanc NÃO finaliza mexendo em outro campo", false, () => updateDoc(doc(L, "plantings", "p1"), { status: "Finalizado", dataFim: "2026-10-21", totalColhido: 0 }));
 await t("lanc NÃO reescreve fim de plantio já finalizado", false, () => updateDoc(doc(L, "plantings", "pfim"), { status: "Finalizado", dataFim: "2026-10-21" }));
+await t("lanc registra perda em plantio encerrado", true, () => updateDoc(doc(L, "plantings", "pperda"), { perdas: 400, obs: "Perda total pela chuva." }));
+await t("lanc NÃO registra perda maior que o plantado", false, () => updateDoc(doc(L, "plantings", "pperda"), { perdas: 401 }));
+await t("lanc NÃO registra perda negativa", false, () => updateDoc(doc(L, "plantings", "pperda"), { perdas: -1 }));
+await t("lanc NÃO registra perda em texto", false, () => updateDoc(doc(L, "plantings", "pperda"), { perdas: "400" }));
+await t("lanc NÃO muda só a observação", false, () => updateDoc(doc(L, "plantings", "pperda"), { obs: "X" }));
+await t("lanc NÃO muda outro campo junto da perda", false, () => updateDoc(doc(L, "plantings", "pperda"), { perdas: 10, totalColhido: 9 }));
 await t("lanc NÃO edita outros campos do plantio", false, () => updateDoc(doc(L, "plantings", "p1"), { cultura: "X" }));
 await t("lanc NÃO reabre plantio finalizado", false, () => updateDoc(doc(L, "plantings", "pfim"), { status: "Colhendo" }));
 await t("lanc NÃO apaga plantio", false, () => deleteDoc(doc(L, "plantings", "p1")));
